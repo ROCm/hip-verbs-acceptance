@@ -633,12 +633,20 @@ if pol.get("selected_by") != "policy" or not (pol.get("path") or "").endswith("s
     if env.get("driver_version") != "0.0-fake":
         errs.append("rank %r environment.driver_version=%r expected '0.0-fake'"
                     % (n.get("rank"), env.get("driver_version")))
+    if env.get("hip_version") != "0.0-fake":
+        errs.append("rank %r environment.hip_version=%r expected '0.0-fake'"
+                    % (n.get("rank"), env.get("hip_version")))
 if errs:
     print("\n".join(errs)); sys.exit(1)
 sys.exit(0)
 PYEOF
-  if [ $? -eq 0 ]; then
-    pass "environment descriptor (fake env: vendor=thor, rocm non-empty, gpu_count=8, symbols/gpu_model/driver_version, homogeneous)"
+  J_PY_RC=$?
+  if [ "$J_PY_RC" -eq 0 ] && grep -q 'ROCm release version unknown' "$LOG_J"; then
+    echo "fake env printed the unknown-ROCm-version ERROR line" >"$TMP/j_out.txt"
+    J_PY_RC=1
+  fi
+  if [ "$J_PY_RC" -eq 0 ]; then
+    pass "environment descriptor (fake env: vendor=thor, rocm non-empty, gpu_count=8, symbols/gpu_model/driver_version/hip_version, homogeneous, no ROCm-version ERROR)"
   else
     fail "environment descriptor (fake env)" "$(cat "$TMP/j_out.txt")"
     cat "$LOG_J"
