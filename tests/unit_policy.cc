@@ -16,10 +16,13 @@
 //     no throw); explicitly-missing dir/file -> throws.
 //   * eval_when — rocm/driver/fw/gpu/sym/!sym terms; version comparison
 //     edge cases; multi-term AND; piecewise pattern; back-compat 2-arg classify.
+//   * the shipped mi350_thor/mi350_ionic policies: classes at each measured ROCm
+//     boundary, and identical HIP sections.
 
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 
@@ -564,6 +567,62 @@ void test_when_matched_field(const std::string& dir) {
   }
 }
 
+std::string read_file(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+// The HIP section of a combined policy: from the HIP banner up to the
+// HIP + Verbs section, "" when either marker is missing.
+std::string hip_section(const std::string& csv) {
+  const std::size_t a = csv.find("# ===================== HIP =====================");
+  const std::size_t b = csv.find("# --- HIP + Verbs mixed data-path ---");
+  return a == std::string::npos || b == std::string::npos || b < a
+             ? std::string()
+             : csv.substr(a, b - a);
+}
+
+// The shipped gfx950 policies, at each measured ROCm boundary (sweep of 15
+// releases, MI350X, PR #21). An unknown version must fall through to MUST_PASS.
+void test_mi350_rocm_windows() {
+  const std::string dir = std::string(ACCEPT_SOURCE_DIR) + "/policy/";
+  const Class M = Class::MustPass, K = Class::KnownFailure, S = Class::Skip;
+  struct Row { const char* rocm; Class coop, in_proc, cross_proc; };
+  const Row rows[] = {
+      {"7.0.2", M, M, K},  {"7.1.0", M, M, M},  {"7.1.1", M, K, K},
+      {"7.12.0", K, K, K}, {"7.13.0", K, M, M}, {"7.14.1", K, M, S},
+      {"10.0.0", K, M, M}, {"10.1.0", M, M, M}, {"", M, M, M},
+  };
+  struct MinVersion { const char* id; const char* below; const char* at; };
+  const MinVersion gated[] = {
+      {"Vmm_Fabric_Export_Import", "7.11.0", "7.12.0"},
+      {"Vmm_Fabric_Import_D2D_Copy", "7.11.0", "7.12.0"},
+      {"Vmm_GPUDirectRdmaVmm_Attribute", "7.1.1", "7.2.0"},
+  };
+  for (const char* file : {"mi350_thor.csv", "mi350_ionic.csv"}) {
+    const Policy p = Policy::load(dir + file, /*explicit_flag=*/true);
+    for (const Row& r : rows) {
+      EnvironmentInfo env;
+      env.rocm_version = r.rocm;
+      const std::string msg = std::string(file) + " rocm=" + (*r.rocm ? r.rocm : "unknown");
+      check_class(p, "", "Launch_Cooperative_AfterQueueReclaim", r.coop, msg.c_str(), env);
+      check_class(p, "", "Vmm_Reclaim_Cycles_InProcess", r.in_proc, msg.c_str(), env);
+      check_class(p, "", "Vmm_Reclaim_Cycles_CrossProcess", r.cross_proc, msg.c_str(), env);
+    }
+    for (const MinVersion& g : gated) {
+      EnvironmentInfo env;
+      env.rocm_version = g.below;
+      check_class(p, "", g.id, S, (std::string(file) + " below minimum").c_str(), env);
+      env.rocm_version = g.at;
+      check_class(p, "", g.id, M, (std::string(file) + " at minimum").c_str(), env);
+    }
+  }
+  const std::string thor = hip_section(read_file(dir + "mi350_thor.csv"));
+  CHECK(!thor.empty(), "mi350_thor.csv: HIP section markers present");
+  CHECK(thor == hip_section(read_file(dir + "mi350_ionic.csv")),
+        "mi350_thor.csv and mi350_ionic.csv: identical HIP sections (same gfx950 runtime)");
+}
+
 }  // namespace
 
 void run_policy_tests() {
@@ -594,6 +653,7 @@ void run_policy_tests() {
   test_when_backcompat(d);
   test_when_empty_env_all_fail(d);
   test_when_matched_field(d);
+  test_mi350_rocm_windows();
 
   // Best-effort cleanup of the scratch CSVs + dir.
   for (const char* v : {"vtest", "vexp", "vrob", "vwhen", "vedge", "vsym",

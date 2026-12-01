@@ -205,6 +205,9 @@ target_include_directories(unit_tests PRIVATE
   ${ACCEPT_GENERATED_DIR}
 )
 target_compile_options(unit_tests PRIVATE ${ACCEPT_WARN_FLAGS})
+# unit_policy loads the shipped policy/*.csv from the source tree.
+target_compile_definitions(unit_tests PRIVATE
+  ACCEPT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_dependencies(unit_tests generate_version)
 
 enable_testing()
