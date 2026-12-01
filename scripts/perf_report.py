@@ -36,7 +36,7 @@ Perf keys are flat and self-describing (see common/Perf.hpp):
     <metric>.samples[.<size>].<unit>      raw per-iteration array
 
 `size` appears only on swept metrics. The unit also encodes direction
-(GB/s = higher-is-better, us/op = lower-is-better).
+(GB/s and Mmsg/s = higher-is-better, us/op = lower-is-better).
 """
 
 import argparse
@@ -68,7 +68,7 @@ DEFAULT_THRESHOLD = 10.0
 
 # Which direction is an improvement, by unit. A unit that is not listed gets a
 # delta but no verdict -- guessing would be worse than saying nothing.
-HIGHER_IS_BETTER = {"GB/s": True, "us/op": False}
+HIGHER_IS_BETTER = {"GB/s": True, "Mmsg/s": True, "us/op": False}
 
 
 def split_key(key):
