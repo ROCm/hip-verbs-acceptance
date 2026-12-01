@@ -1442,8 +1442,8 @@ Z_TRIED="$AUTO_DIR/policy/thor.csv"
 if [ "$RC_Z1" -ne 0 ] || [ "$RC_Z2" -ne 0 ]; then
   fail "auto-selected policy" "exit codes $RC_Z1/$RC_Z2 (want 0/0: syn_pass passes)"
   cat "$LOG_Z1" "$LOG_Z2"
-elif ! grep -qxF "ERROR: no policy for gpu=gfx-fake nic=thor (tried: $Z_TRIED); running all tests as MUST_PASS. Pass --policy or --vendor." "$LOG_Z1" ||
-     ! grep -qF 'report: mode=discovery (no policy) | ' "$LOG_Z1" ||
+elif ! grep -qxF "ERROR: no policy for gpu=gfx-fake nic=thor (tried: $Z_TRIED); hca: bnxt_re0 vendor=thor (pci 0x14e4:0x1760, subsystem 0x0000); running all tests as MUST_PASS. Pass --policy or --vendor." "$LOG_Z1" ||
+     ! grep -qF 'report: mode=discovery policy=none | ' "$LOG_Z1" ||
      ! grep -qxF 'policy: none, discovery mode (auto: gpu=none nic=thor)' "$LOG_Z1" ||
      ! grep -qxF 'hca: bnxt_re0 vendor=thor (pci 0x14e4:0x1760, subsystem 0x0000)' "$LOG_Z1"; then
   fail "auto-selected policy" "missing ERROR / summary / header line when no policy is found"
@@ -1471,7 +1471,7 @@ PYEOF
 then
   fail "auto-selected policy" "$(cat "$TMP/z_out.txt")"
 else
-  pass "auto-selected policy (missing: ERROR + mode=discovery (no policy) + report policy{}, exit 0; present: gate, policy.path set)"
+  pass "auto-selected policy (missing: ERROR + mode=discovery policy=none + report policy{}, exit 0; present: gate, policy.path set)"
 fi
 
 # ---------------------------------------------------------------------------

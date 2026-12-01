@@ -823,10 +823,12 @@ bool load_policy_or_fail(const Options& opt, ReportInputs::PolicyInfo& p,
       const std::string arch = env.gpu_model.substr(0, env.gpu_model.find(':'));
       std::string gpu = p.gpu_key.empty() ? arch : p.gpu_key + " (" + arch + ")";
       if (gpu.empty()) gpu = "none";
+      const std::string hca = format_hca(env);
       std::fprintf(stderr,
-                   "ERROR: no policy for gpu=%s nic=%s (tried: %s); running all "
+                   "ERROR: no policy for gpu=%s nic=%s (tried: %s)%s%s; running all "
                    "tests as MUST_PASS. Pass --policy or --vendor.\n",
-                   gpu.c_str(), p.nic_key.c_str(), join(p.tried, ", ").c_str());
+                   gpu.c_str(), p.nic_key.c_str(), join(p.tried, ", ").c_str(),
+                   hca.empty() ? "" : "; hca: ", hca.c_str());
     } else {
       std::fprintf(stderr,
                    "WARN: no policy file found for vendor '%s' (tried: %s); "
@@ -1499,6 +1501,13 @@ int do_launch(const Options& opt) {
         !mixed.empty() && mixed_hosts.insert(n.host).second)
       std::fprintf(stderr, "WARN: rank %d on %s: %s\n", n.rank, n.host.c_str(),
                    mixed.c_str());
+    // The launcher picked the policy from its own HCA; every rank runs it.
+    if (in.policy.selected_by == "auto" && n.environment.vendor != in.policy.nic_key)
+      std::fprintf(stderr,
+                   "WARN: rank %d on %s: NIC vendor %s differs from the policy's "
+                   "nic=%s (selected on the launcher); this rank is gated by it anyway\n",
+                   n.rank, n.host.c_str(), n.environment.vendor.c_str(),
+                   in.policy.nic_key.c_str());
     if (!opt.quiet && !pair.note.empty())
       std::fprintf(stderr, "note: rank %d: %s\n", n.rank, pair.note.c_str());
   }

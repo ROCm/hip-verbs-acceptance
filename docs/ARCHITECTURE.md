@@ -536,7 +536,7 @@ case where no policy exists yet. Behaviour by file presence:
 - **No `policy/<vendor>.csv` for the detected vendor** (and `--policy` not passed)
   → **discovery mode**: a loud `ERROR` line when the file was auto-selected
   (`WARN` with `--vendor`) naming the detected keys and the paths tried,
-  `mode: "discovery"` in the report and `mode=discovery (no policy)` in the summary,
+  `mode: "discovery"` in the report and `mode=discovery policy=none` in the summary,
   and **every registered test runs with `MUST_PASS` semantics — the gate stays
   active**. This is stricter than the old "gate-off" discovery: new hardware
   surfaces failures immediately instead of silently collecting outcomes. (A file

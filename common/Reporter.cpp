@@ -676,7 +676,7 @@ int write_report(const Policy& policy, const ReportInputs& in,
   const bool gate_pass = !gate_fail_any;
   std::printf(
       "report: mode=%s | pass=%d fail=%d skip=%d na=%d | flagged=%d | -> %s\n",
-      in.discovery ? "discovery (no policy)" : "gate",
+      in.discovery ? "discovery policy=none" : "gate",
       n_pass, n_fail, n_skip, n_na, n_flagged, report_path.c_str());
   if (gate_pass) {
     std::printf("ACCEPTANCE: PASS\n");

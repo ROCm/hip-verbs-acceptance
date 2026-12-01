@@ -926,9 +926,15 @@ const RdmaDevice* find_rdma_device(const EnvironmentInfo& env,
 }
 
 std::string mixed_vendor_warning(const EnvironmentInfo& env) {
-  // vendor -> its devices, in first-seen order so the rank's HCA leads.
+  // vendor -> its devices, in first-seen order so the rank's HCA leads. A
+  // device whose port is known to be down (e.g. an unused management NIC) is
+  // left out; the rank's HCA always counts.
   std::vector<std::pair<std::string, std::vector<std::string>>> groups;
   for (const RdmaDevice& d : env.rdma_devices) {
+    if (&d != &env.rdma_devices.front() && !d.port_state.empty() &&
+        d.port_state != "ACTIVE") {
+      continue;
+    }
     const std::string v = d.vendor.empty() ? "unknown" : d.vendor;
     auto it = std::find_if(groups.begin(), groups.end(),
                            [&](const auto& g) { return g.first == v; });

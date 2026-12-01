@@ -258,6 +258,22 @@ void test_select_rank_hca() {
   CHECK_EQ_STR(uniform.vendor, "ionic", "uniform vendors -> ionic");
   CHECK_EQ_STR(mixed_vendor_warning(uniform), "", "uniform vendors -> no warning");
 
+  EnvironmentInfo mgmt;
+  mgmt.rdma_devices = {fake_device("rdma0", "ionic"), fake_device("rdma1", "ionic"),
+                       fake_device("mlx5_0", "connectx")};
+  mgmt.rdma_devices[0].port_state = "ACTIVE";
+  mgmt.rdma_devices[2].port_state = "DOWN";
+  select_rank_hca(mgmt, "rdma0");
+  CHECK_EQ_STR(mixed_vendor_warning(mgmt), "",
+               "other-vendor device with a down port -> no warning");
+  mgmt.rdma_devices[2].port_state = "ACTIVE";
+  CHECK(!mixed_vendor_warning(mgmt).empty(),
+        "other-vendor device with an active port -> warning");
+  mgmt.rdma_devices[0].port_state = "DOWN";
+  mgmt.rdma_devices[2].port_state = "DOWN";
+  CHECK_EQ_STR(mixed_vendor_warning(mgmt), "",
+               "rank HCA counts even when down; other down device ignored");
+
   EnvironmentInfo none;
   none.vendor = "stale";
   none.rdma_prefix = "stale";

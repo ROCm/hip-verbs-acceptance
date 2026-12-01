@@ -123,13 +123,16 @@ ID, `/sys/class/infiniband/<dev>/device/vendor`: `0x15b3` -> `connectx`,
 `pci_vendor`, `pci_device` and `pci_subsystem_device` (the last two identify
 the NIC model and are not used for the lookup). `<nic>` is the vendor of
 **this rank's HCA** (`--hca`, or the GPU's nearest NIC); if the node's other
-RDMA devices have a different vendor, a `WARN` lists the devices per vendor.
+RDMA devices with an active port have a different vendor, a `WARN` lists the
+devices per vendor. In a multi-rank run the launcher picks the policy from its
+own HCA; a rank whose HCA vendor differs gets a `WARN`.
 
 If the resolved file is missing in cases 2-3 (default dir), the suite enters
 discovery mode: all tests run as `MUST_PASS`. With `--vendor` that is a `WARN`;
 with auto-selection it is an `ERROR` line naming the detected keys and every
-path tried (`ERROR: no policy for gpu=... nic=... (tried: ...)`), the summary
-reads `mode=discovery (no policy)`, and `report.json` `policy.path` is `null`.
+path tried, plus the HCA's PCI IDs
+(`ERROR: no policy for gpu=... nic=... (tried: ...); hca: ...`), the summary
+reads `mode=discovery policy=none`, and `report.json` `policy.path` is `null`.
 The exit code is still the gate verdict. If `--policy <file>` names a file that
 does not exist, that is a hard error (typo guard), not discovery.
 
