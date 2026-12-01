@@ -109,6 +109,7 @@ if(ACCEPT_WITH_IBVERBS)
     verbs/RcConn.cpp
     verbs/UdConn.cpp
     verbs/data_path.cc
+    verbs/msg_rate.cc
     verbs/connection.cc
     verbs/recovery.cc
   )
