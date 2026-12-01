@@ -39,6 +39,13 @@ vat_ionic_gda_enable,MUST_PASS,sym:libionic,,,
 vat_vmm_dmabuf_reg_not_regmr,MUST_PASS,sym:hipMemGetHandleForAddressRange;sym:ibv_reg_dmabuf_mr,,,
 vat_gpu_read_flush_after_recv,NA,,,,the read flush uses RDMA READ, which is not supported
 vat_gpu_mr_dereg_inflight,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr,,,
+# Free device memory must not drop when the NIC registers GPU memory (1/8 of the GPU per case).
+vat_reg_free_mem__device__regmr,MUST_PASS,,,,
+vat_reg_free_mem__device__dmabuf_v1,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr,,,
+vat_reg_free_mem__device__dmabuf_v2_pcie,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr,,,
+vat_reg_free_mem__finegrain__dmabuf_v1,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr,,,
+vat_reg_free_mem__finegrain__dmabuf_v2_pcie,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr,,,
+vat_reg_free_mem__vmm__dmabuf,MUST_PASS,sym:hipMemGetHandleForAddressRange;sym:ibv_reg_dmabuf_mr,,,
 vat_gpu_nic_coherence_streamwait_wait_first,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr;sym:hipStreamWaitValue64,,,
 vat_gpu_nic_coherence_streamwait_put_first,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr;sym:hipStreamWaitValue64,,,
 vat_gpu_nic_coherence_streamwait_cross_nic,NA,,,,GPU N can do GPUDirect RDMA only through its own NIC N; a cross-NIC path is unsupported
