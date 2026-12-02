@@ -205,10 +205,13 @@ target_include_directories(unit_tests PRIVATE
   ${ACCEPT_GENERATED_DIR}
 )
 target_compile_options(unit_tests PRIVATE ${ACCEPT_WARN_FLAGS})
+# unit_capability copies this into a temp ROCm tree as lib/librocm-core.so.1.
+add_library(stub_rocm_core SHARED tests/stub_rocm_core.cc)
 # unit_policy loads the shipped policy/*.csv from the source tree.
 target_compile_definitions(unit_tests PRIVATE
-  ACCEPT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-add_dependencies(unit_tests generate_version)
+  ACCEPT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  ACCEPT_STUB_ROCM_CORE="$<TARGET_FILE:stub_rocm_core>")
+add_dependencies(unit_tests generate_version stub_rocm_core)
 
 enable_testing()
 add_test(NAME unit_tests COMMAND unit_tests)

@@ -162,11 +162,21 @@ std::string format_rocm_core_version(unsigned int major, unsigned int minor,
 
 // The run-header line for an env whose ROCm release version could not be
 // resolved (rocm_version_source == "none"):
-//   "ERROR: ROCm release version unknown (tried: <rocm_version_tried>); rocm
-//   when-terms will not match"
+//   "ERROR: ROCm release version unknown (tried: <rocm_version_tried>); tests
+//   with rocm-gated rows run as MUST_PASS"
 // Empty for any other env, including the ACCEPT_FAKE_ENV descriptor and a
 // default-constructed one.
 std::string rocm_version_unknown_error(const EnvironmentInfo& env);
+
+// The two lib-dir sources of the rocm_version chain, applied to `lib_dir` (the
+// directory holding the loaded libamdhip64.so): getROCmVersion() from
+// <lib_dir>/librocm-core.so.1 (source "rocm_core"), then .info/version in
+// lib_dir or its parent (source "runtime_info"). On success sets rocm_version,
+// rocm_path and rocm_version_source and returns true; otherwise appends the
+// paths it tried to `tried` and returns false.
+bool resolve_rocm_version_from_lib_dir(EnvironmentInfo& env,
+                                       const std::string& lib_dir,
+                                       std::vector<std::string>& tried);
 
 // Walk from `start_dir` up through at most `max_levels` parent directories
 // (start_dir itself is level 0) looking for "<dir>/.info/version". Returns the

@@ -85,8 +85,12 @@ all** (no exact match, no matching glob) is unlisted and not run (see above).
 e.g. `10.1.0`), never the HIP version: from ROCm 10.x the two diverge (ROCm 10.1
 ships HIP 7.16), and the HIP version is reported only as
 `environment.hip_version`. When the release version can't be determined, every
-`rocm` term is false (the row doesn't apply) and the run header prints
-`ERROR: ROCm release version unknown (tried: …); rocm when-terms will not match`.
+`rocm` term is false (the row doesn't apply), and a test that then matches no
+row but has a `rocm` term in any of its rows runs as `MUST_PASS` instead of the
+synthesized `SKIP`/`NA` (reason "ROCm release version unknown; rocm-gated rows
+could not be evaluated"), so an unreadable version can't silently skip tests.
+The run header prints
+`ERROR: ROCm release version unknown (tried: …); tests with rocm-gated rows run as MUST_PASS`.
 
 Common pattern — require on new stacks, mark NA on old ones:
 

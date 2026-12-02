@@ -675,6 +675,7 @@ std::string loaded_hip_lib_dir() {
   if (slash == std::string::npos) return std::string();  // no directory component
   return lib_path.substr(0, slash);
 }
+#endif
 
 // Source 1 ("rocm_core"): getROCmVersion() from the librocm-core next to the
 // loaded libamdhip64.so. Opened by absolute path only: a bare-name dlopen could
@@ -724,7 +725,6 @@ bool resolve_from_loaded_runtime(EnvironmentInfo& env, const std::string& lib_di
   env.rocm_version_source = "runtime_info";
   return true;
 }
-#endif
 
 // Source 3 ("rocm_path"): $ROCM_PATH/.info/version. No ACCEPT_HAVE_HIP needed
 // -- this is a plain env var + file read. Only absolute paths are used, so the
@@ -778,8 +778,7 @@ void resolve_rocm_version(EnvironmentInfo& env) {
                         ? "libamdhip64.so (lib dir unknown)"
                         : "libamdhip64.so (not loaded)");
   }
-  if (resolve_from_rocm_core(env, lib_dir, tried)) return;
-  if (resolve_from_loaded_runtime(env, lib_dir, tried)) return;
+  if (resolve_rocm_version_from_lib_dir(env, lib_dir, tried)) return;
 #endif
   if (resolve_from_rocm_path_env(env, tried)) return;
   if (resolve_from_opt_rocm(env, tried)) return;
@@ -866,10 +865,17 @@ std::string format_rocm_core_version(unsigned int major, unsigned int minor,
   return buf;
 }
 
+bool resolve_rocm_version_from_lib_dir(EnvironmentInfo& env,
+                                       const std::string& lib_dir,
+                                       std::vector<std::string>& tried) {
+  return resolve_from_rocm_core(env, lib_dir, tried) ||
+         resolve_from_loaded_runtime(env, lib_dir, tried);
+}
+
 std::string rocm_version_unknown_error(const EnvironmentInfo& env) {
   if (env.rocm_version_source != "none") return std::string();
   return "ERROR: ROCm release version unknown (tried: " + env.rocm_version_tried +
-         "); rocm when-terms will not match";
+         "); tests with rocm-gated rows run as MUST_PASS";
 }
 
 std::optional<std::string> find_info_version(const std::string& start_dir,

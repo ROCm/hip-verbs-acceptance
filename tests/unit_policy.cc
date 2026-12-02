@@ -450,8 +450,8 @@ void test_when_single_row_na_fallback(const std::string& dir) {
   check_class(p, "vsingle", "single", Class::Skip,
               "single-row: rocm>=7.12 with 7.0.0 -> SKIP (software-gated)",
               make_env("7.0.0"));
-  check_class(p, "vsingle", "single", Class::Skip,
-              "single-row: rocm>=7.12 with missing rocm -> SKIP (software dim, dim absent)",
+  check_class(p, "vsingle", "single", Class::MustPass,
+              "single-row: rocm>=7.12 with unknown rocm -> MUST_PASS (rows not evaluable)",
               make_env(""));
   // Unlisted test -> not found (not run, distinct from in-policy NA/SKIP).
   check_unlisted(p, "unlisted", "single-row: unlisted test -> not found");
@@ -515,9 +515,10 @@ void test_when_empty_env_all_fail(const std::string& dir) {
   const Policy p = load_csv(dir,"vempty");
   const EnvironmentInfo empty_env;
 
-  // Software-gated dims with empty env: predicate false -> SKIP.
-  check_class(p, "vempty", "e1", Class::Skip,
-              "empty env: rocm<99 -> false -> SKIP (software dim)", empty_env);
+  // Unknown ROCm version: a rocm-gated test can't be evaluated -> MUST_PASS.
+  check_class(p, "vempty", "e1", Class::MustPass,
+              "empty env: rocm<99 not evaluable -> MUST_PASS", empty_env);
+  // Other software-gated dims with empty env: predicate false -> SKIP.
   check_class(p, "vempty", "e2", Class::Skip,
               "empty env: driver<99 -> false -> SKIP (software dim)", empty_env);
   check_class(p, "vempty", "e3", Class::Skip,
@@ -615,6 +616,8 @@ void test_mi350_rocm_windows() {
       check_class(p, "", g.id, S, (std::string(file) + " below minimum").c_str(), env);
       env.rocm_version = g.at;
       check_class(p, "", g.id, M, (std::string(file) + " at minimum").c_str(), env);
+      env.rocm_version.clear();
+      check_class(p, "", g.id, M, (std::string(file) + " unknown version").c_str(), env);
     }
   }
   const std::string thor = hip_section(read_file(dir + "mi350_thor.csv"));
