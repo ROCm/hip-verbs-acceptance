@@ -101,6 +101,14 @@ std::vector<std::string> split(const std::string& s, char delim) {
   return parts;
 }
 
+// True if any `;`-separated term of `when_str` is a `rocm` comparison.
+bool has_rocm_term(const std::string& when_str) {
+  for (const std::string& t : split(when_str, ';')) {
+    if (trim(t).compare(0, 4, "rocm") == 0) return true;
+  }
+  return false;
+}
+
 // Parse a version string like "7.0.1" or "6.14.14" into a vector of numeric
 // components. Leading numeric dot-separated components only; non-numeric suffix
 // and trailing components after the first non-numeric one are ignored.
@@ -372,10 +380,20 @@ Policy Policy::load(const std::string& path, bool explicit_flag) {
 // failed), there is no single "correct" row to surface. The first row is a
 // reasonable default — it carries the primary gating reason. Policy authors who
 // need different context in the report should add an explicit catch-all row.
+// With the ROCm version unknown and a `rocm` term among the test's rows, no
+// row could be evaluated, so the test runs as MUST_PASS rather than being
+// skipped without a verdict.
 static Classification make_fallback(const std::string& first_when,
                                     const std::string& first_ticket,
-                                    const std::string& first_reason) {
+                                    const std::string& first_reason,
+                                    bool rocm_unknown) {
   Classification c;
+  if (rocm_unknown) {
+    c.cls = Class::MustPass;
+    c.ticket = first_ticket;
+    c.reason = "ROCm release version unknown; rocm-gated rows could not be evaluated";
+    return c;
+  }
   c.cls    = is_software_predicate(first_when) ? Class::Skip : Class::Na;
   c.ticket = first_ticket;
   c.reason = first_reason.empty()
@@ -399,10 +417,13 @@ Classification Policy::classify(const std::string& test_id,
   }
 
   // 1. Exact id match: first row in declaration order whose `when` passes.
+  const bool no_rocm = env.rocm_version.empty();
   const Entry* first_exact = nullptr;  // first row that matched by id (pred aside)
+  bool rocm_gated = false;             // some row of this id has a rocm term
   for (const Entry& e : entries_) {
     if (is_glob(e.test) || e.test != test_id) continue;
     if (!first_exact) first_exact = &e;
+    rocm_gated = rocm_gated || has_rocm_term(e.when);
     if (eval_when(e.when, env)) {
       if (found) *found = true;
       Classification result = e.cls;
@@ -413,7 +434,7 @@ Classification Policy::classify(const std::string& test_id,
   if (first_exact) {
     if (found) *found = true;
     return make_fallback(first_exact->when, first_exact->cls.ticket,
-                         first_exact->cls.reason);
+                         first_exact->cls.reason, no_rocm && rocm_gated);
   }
 
   // 2. Wildcard glob: longest literal prefix; ties -> first-declared.
@@ -434,6 +455,7 @@ Classification Policy::classify(const std::string& test_id,
       if (!is_glob(e.test)) continue;
       if (literal_prefix_len(e.test) != best_prefix) continue;
       if (::fnmatch(e.test.c_str(), test_id.c_str(), 0) != 0) continue;
+      rocm_gated = rocm_gated || has_rocm_term(e.when);
       if (eval_when(e.when, env)) {
         if (found) *found = true;
         Classification result = e.cls;
@@ -443,7 +465,7 @@ Classification Policy::classify(const std::string& test_id,
     }
     if (found) *found = true;
     return make_fallback(first_glob->when, first_glob->cls.ticket,
-                         first_glob->cls.reason);
+                         first_glob->cls.reason, no_rocm && rocm_gated);
   }
 
   // 3. Truly unlisted -> not run (found stays false).

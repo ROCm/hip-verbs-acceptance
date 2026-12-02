@@ -7,8 +7,12 @@
 // unit_capability — tests for the pure, HIP-free helpers behind the ROCm
 // version resolution (common/Capability.*):
 //   * decode_hip_version(int) -- HIP_VERSION integer -> "major.minor.patch".
+//   * format_rocm_core_version(major, minor, patch) -- getROCmVersion() triple.
+//   * rocm_version_unknown_error(env) -- the run-header ERROR line.
 //   * find_info_version(start_dir, max_levels) -- walk-up-for-.info/version,
 //     exercised against a temp directory tree created (and removed) here.
+//   * resolve_rocm_version_from_lib_dir(env, lib_dir, tried) -- the rocm_core
+//     and runtime_info sources, with a stub librocm-core (stub_rocm_core.cc).
 // and for the NIC vendor detection:
 //   * probe_rdma_devices(ib_root) -- PCI IDs and vendor per device, against a
 //     fake /sys/class/infiniband tree.
@@ -47,11 +51,96 @@ void test_decode_hip_version() {
                "decode_hip_version: negative -> empty");
 }
 
+void test_format_rocm_core_version() {
+  CHECK_EQ_STR(format_rocm_core_version(10, 1, 0), "10.1.0",
+               "format_rocm_core_version: 10,1,0 -> 10.1.0");
+  CHECK_EQ_STR(format_rocm_core_version(7, 14, 1), "7.14.1",
+               "format_rocm_core_version: 7,14,1 -> 7.14.1");
+  CHECK_EQ_STR(format_rocm_core_version(4294967295u, 0, 0), "4294967295.0.0",
+               "format_rocm_core_version: UINT_MAX major is not truncated");
+}
+
+void test_rocm_version_unknown_error() {
+  EnvironmentInfo none;
+  none.rocm_version_source = "none";
+  none.rocm_version_tried = "/x/lib/librocm-core.so.1, /opt/rocm/.info/version";
+  CHECK_EQ_STR(rocm_version_unknown_error(none),
+               "ERROR: ROCm release version unknown (tried: "
+               "/x/lib/librocm-core.so.1, /opt/rocm/.info/version); "
+               "tests with rocm-gated rows run as MUST_PASS",
+               "rocm_version_unknown_error: source none -> ERROR line");
+
+  EnvironmentInfo found;
+  found.rocm_version = "10.1.0";
+  found.rocm_version_source = "rocm_core";
+  CHECK_EQ_STR(rocm_version_unknown_error(found), "",
+               "rocm_version_unknown_error: resolved version -> no line");
+  CHECK_EQ_STR(rocm_version_unknown_error(EnvironmentInfo{}), "",
+               "rocm_version_unknown_error: default env (no @env block) -> no line");
+
+  ::setenv("ACCEPT_FAKE_ENV", "1", 1);
+  const EnvironmentInfo fake = detect();
+  ::unsetenv("ACCEPT_FAKE_ENV");
+  CHECK_EQ_STR(rocm_version_unknown_error(fake), "",
+               "rocm_version_unknown_error: fake env -> no line");
+}
+
 // Write `content` to `path`, creating parent directories as needed.
 void write_file(const std::filesystem::path& path, const std::string& content) {
   std::filesystem::create_directories(path.parent_path());
   std::ofstream f(path, std::ios::binary | std::ios::trunc);
   f << content;
+}
+
+void test_resolve_rocm_version_from_lib_dir() {
+  char tmpl[] = "/tmp/accept_unit_rocm_core_XXXXXX";
+  const char* mk = ::mkdtemp(tmpl);
+  CHECK(mk != nullptr, "resolve_rocm_version_from_lib_dir: mkdtemp scratch dir");
+  if (mk == nullptr) return;
+  const std::filesystem::path root = mk;
+
+  // rocm_core wins over a conflicting .info/version in the same install.
+  const std::filesystem::path core_lib = root / "core" / "lib";
+  write_file(root / "core" / ".info" / "version", "7.16.0\n");
+  std::filesystem::create_directories(core_lib);
+  std::filesystem::copy_file(ACCEPT_STUB_ROCM_CORE, core_lib / "librocm-core.so.1");
+  EnvironmentInfo env;
+  std::vector<std::string> tried;
+  CHECK(resolve_rocm_version_from_lib_dir(env, core_lib.string(), tried),
+        "resolve_rocm_version_from_lib_dir: stub librocm-core resolves");
+  CHECK_EQ_STR(env.rocm_version, "10.1.0",
+               "resolve_rocm_version_from_lib_dir: getROCmVersion beats .info/version");
+  CHECK_EQ_STR(env.rocm_version_source, "rocm_core",
+               "resolve_rocm_version_from_lib_dir: source rocm_core");
+  CHECK_EQ_STR(env.rocm_path, (root / "core").string(),
+               "resolve_rocm_version_from_lib_dir: rocm_path is lib/'s parent");
+
+  // No librocm-core: falls through to .info/version, recording what it tried.
+  const std::filesystem::path info_lib = root / "info" / "lib";
+  write_file(root / "info" / ".info" / "version", "7.0.1\n");
+  std::filesystem::create_directories(info_lib);
+  EnvironmentInfo env2;
+  std::vector<std::string> tried2;
+  CHECK(resolve_rocm_version_from_lib_dir(env2, info_lib.string(), tried2),
+        "resolve_rocm_version_from_lib_dir: .info/version fallback resolves");
+  CHECK_EQ_STR(env2.rocm_version, "7.0.1",
+               "resolve_rocm_version_from_lib_dir: version from .info/version");
+  CHECK_EQ_STR(env2.rocm_version_source, "runtime_info",
+               "resolve_rocm_version_from_lib_dir: source runtime_info");
+  CHECK(!tried2.empty() && tried2[0] == (info_lib / "librocm-core.so.1").string(),
+        "resolve_rocm_version_from_lib_dir: missing librocm-core noted in tried");
+
+  // Neither source: false, env untouched.
+  const std::filesystem::path empty_lib = root / "empty" / "lib";
+  std::filesystem::create_directories(empty_lib);
+  EnvironmentInfo env3;
+  std::vector<std::string> tried3;
+  CHECK(!resolve_rocm_version_from_lib_dir(env3, empty_lib.string(), tried3),
+        "resolve_rocm_version_from_lib_dir: nothing found -> false");
+  CHECK(env3.rocm_version.empty(),
+        "resolve_rocm_version_from_lib_dir: nothing found -> version empty");
+
+  std::filesystem::remove_all(root);
 }
 
 void test_find_info_version() {
@@ -287,7 +376,10 @@ void test_select_rank_hca() {
 
 void run_capability_tests() {
   test_decode_hip_version();
+  test_format_rocm_core_version();
+  test_rocm_version_unknown_error();
   test_find_info_version();
+  test_resolve_rocm_version_from_lib_dir();
   test_nic_vendor_from_pci();
   test_probe_rdma_devices();
   test_select_rank_hca();
