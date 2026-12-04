@@ -42,15 +42,7 @@ constexpr int kClientRank = 1;  // initiator; server (target) = !is_client
 
 using verbsx::fill;
 using verbsx::mismatch;
-
-// gate_return + fold this rank's perf into the result on a unanimous Pass only
-// (fail/skip keep their reason). perf is empty off --kind perf|all.
-inline TestResult gate_return_perf(Bootstrap* boot, const std::string& reason,
-                                   PerfSink perf) {
-  TestResult result = verbsx::gate_return(boot, reason);
-  if (result.status == Status::Pass) result.perf = std::move(perf);
-  return result;
-}
+using verbsx::gate_return_perf;
 
 }  // namespace
 

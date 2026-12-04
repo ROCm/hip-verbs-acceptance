@@ -69,10 +69,13 @@ class RcConn {
   //               ibv_get_device_list (port 1 only; no multi-port scan).
   //   max_inline -- max_inline_data to request for the QP (0 = RCCL's default).
   //               The provider may grant more or less; see max_inline().
+  //   max_send_wr -- send queue depth to request (default 16: one signaled op in
+  //               flight is all most tests need). Throughput tests that keep a
+  //               window of WRs outstanding ask for more; the CQ grows with it.
   // Returns "" on success, else a human-readable reason. Sets no_device=true
   // when the host simply has no RDMA hardware (skip-worthy vs. a real fault).
   std::string open(const std::string& dev_name, bool& no_device,
-                   uint32_t max_inline = 0);
+                   uint32_t max_inline = 0, uint32_t max_send_wr = 16);
 
   // INIT -> RTR -> RTS against `remote`. For loopback pass local().
   std::string to_rts(const QpInfo& remote);
@@ -107,6 +110,11 @@ class RcConn {
   // sg_lists, and signaling (typically only the last WR SIGNALED). This is a thin
   // pass-through to ibv_post_send for batched-submit tests.
   std::string post_chain(struct ibv_send_wr* first);
+
+  // Non-blocking batch reap for throughput loops: one ibv_poll_cq of up to `max`
+  // completions into `wc`, *n set to how many arrived (possibly 0). Returns ""
+  // or a reason on a poll error or a completion with a non-success status.
+  std::string reap(struct ibv_wc* wc, int max, int* n);
 
   // Poll the CQ until a completion is reaped or timeout_ms elapses. Returns ""
   // on a successful completion; a reason on WC error / timeout / poll error.

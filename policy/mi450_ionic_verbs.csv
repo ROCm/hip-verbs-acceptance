@@ -18,6 +18,8 @@ vat_rdma_read,NA,,,,RDMA READ is not supported
 vat_rdma_write_with_imm,MUST_PASS,,,,
 vat_rdma_write_chain,MUST_PASS,,,,
 vat_inline_send,MUST_PASS,,,,
+# Functional gate = the data lands; the Mmsg/s rate (--kind perf) is report-only.
+vat_write_msg_rate,MUST_PASS,,,,
 vat_atomic_fetch_add,NA,,,,RDMA atomics are not supported
 vat_ah_lifecycle,MUST_PASS,,,,
 vat_reg_mr_iova2,MUST_PASS,,,,
