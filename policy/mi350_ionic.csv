@@ -173,6 +173,13 @@ Hsa_MemoryPool_LockHostToPool,MUST_PASS,,,,
 vat_vmm_dmabuf_reg_not_regmr,MUST_PASS,sym:hipMemGetHandleForAddressRange;sym:ibv_reg_dmabuf_mr,,,
 vat_gpu_read_flush_after_recv,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr,,,
 vat_gpu_mr_dereg_inflight,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr,,,
+# Free device memory must not drop when the NIC registers GPU memory (1/8 of the GPU per case).
+vat_reg_free_mem__device__regmr,MUST_PASS,,,,
+vat_reg_free_mem__device__dmabuf_v1,KNOWN_FAILURE,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr,fail,ROCM-35224,amdgpu KFD charges dma-buf-pinned VRAM twice against free device memory
+vat_reg_free_mem__device__dmabuf_v2_pcie,KNOWN_FAILURE,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr,fail,ROCM-35224,amdgpu KFD charges dma-buf-pinned VRAM twice against free device memory
+vat_reg_free_mem__finegrain__dmabuf_v1,KNOWN_FAILURE,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr,fail,ROCM-35224,amdgpu KFD charges dma-buf-pinned VRAM twice against free device memory
+vat_reg_free_mem__finegrain__dmabuf_v2_pcie,KNOWN_FAILURE,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr,fail,ROCM-35224,amdgpu KFD charges dma-buf-pinned VRAM twice against free device memory
+vat_reg_free_mem__vmm__dmabuf,KNOWN_FAILURE,sym:hipMemGetHandleForAddressRange;sym:ibv_reg_dmabuf_mr,fail,ROCM-35224,amdgpu KFD charges dma-buf-pinned VRAM twice against free device memory
 vat_gpu_nic_coherence_streamwait_wait_first,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr;sym:hipStreamWaitValue64,,,
 vat_gpu_nic_coherence_streamwait_put_first,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr;sym:hipStreamWaitValue64,,,
 vat_gpu_nic_coherence_streamwait_cross_nic,MUST_PASS,sym:hsa_amd_portable_export_dmabuf;sym:ibv_reg_dmabuf_mr;sym:hipStreamWaitValue64,,,

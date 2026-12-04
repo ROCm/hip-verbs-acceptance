@@ -8,9 +8,11 @@
 //   * vat_vmm_dmabuf_reg_not_regmr   — VMM buffers must register via dmabuf only
 //   * vat_gpu_read_flush_after_recv  — GDR read-flush ordering (MUST-PASS)
 //   * vat_gpu_mr_dereg_inflight      — MR teardown under RDMA load
+//   * vat_reg_free_mem__*            — NIC registration must not lower free
+//                                      device memory (alloc x reg cases)
 //
-// Each uses a loopback RC QP (self-connect) so a single process issues RDMA to
-// its own GPU memory. The GPU-NIC coherence test (2-rank) lives in
+// The data-path tests use a loopback RC QP (self-connect) so a single process
+// issues RDMA to its own GPU memory. The GPU-NIC coherence test (2-rank) lives in
 // verbs/hip_coherence.cc; the alloc x reg matrix in verbs/hip_alloc_matrix.cc.
 //
 // Built only with BOTH HIP and ibverbs (see CMake). Without either, empty TU.
@@ -23,9 +25,15 @@
 
 #include <unistd.h>  // close
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "common/Perf.hpp"
@@ -347,6 +355,357 @@ ACCEPT_TEST(vat_gpu_mr_dereg_inflight, "verbs/hip_mixed", Topology::Single,
   emit_latency_samples(perf, "write_during_dereg.lat", std::move(write_samples_us));
   return pass_with_perf(std::move(perf));
 }
+
+// ---------------------------------------------------------------------------
+// Free device memory across NIC registration
+// ---------------------------------------------------------------------------
+//
+// Registering GPU memory with the NIC pins memory that is already allocated, so
+// it must not lower the free device memory hipMemGetInfo reports, which is what
+// allocations are admitted against. Each case allocates 1/8 of the GPU,
+// registers it twice (deregistering and closing the DMA-BUF in between), and
+// samples used memory after every step, both as HIP reports it and as amdgpu's
+// sysfs mem_info_vram_used. When registration is charged, a hipMalloc that fits
+// in physically free VRAM but not in the reported free memory tells a lost
+// capacity from a misreported one. hipMemGetInfo is device-wide, so the GPU must
+// not be used by another process meanwhile. The perf map carries every delta
+// (GiB) on pass and fail.
+
+namespace {
+
+constexpr long long kGiB = 1LL << 30;
+constexpr long long kChargeToleranceBytes = 256LL << 20;
+constexpr long long kProbeMarginBytes = 2 * kGiB;
+constexpr int kUsedSamples = 3;
+constexpr int kUsedSampleGapMs = 100;
+// Memory freed by a previous process, or by hipFree, leaves mem_info_vram_used
+// up to seconds after hipMemGetInfo, in one step. The cap keeps two settles well
+// inside the test timeout where the two views never agree.
+constexpr long long kSettledGapBytes = kGiB;
+constexpr int kSettleGapMs = 250;
+constexpr int kSettleMaxMs = 20000;
+
+enum class AccountingAlloc { Device, FineGrain, Vmm };
+
+const char* accounting_alloc_name(AccountingAlloc alloc) {
+  switch (alloc) {
+    case AccountingAlloc::Device:    return "hipMalloc";
+    case AccountingAlloc::FineGrain: return "hipExtMalloc(FineGrain)";
+    default:                         return "VMM";
+  }
+}
+
+std::string format_gib(long long bytes) {
+  char text[32];
+  std::snprintf(text, sizeof(text), "%.2f", static_cast<double>(bytes) / kGiB);
+  return text;
+}
+
+struct Usage {
+  long long total = 0;
+  long long hip = 0;    // total - free, as hipMemGetInfo reports it
+  long long vram = -1;  // amdgpu sysfs mem_info_vram_used; -1 when unreadable
+};
+
+long long get_vram_used(int dev) {
+  char bus_id[64] = {};
+  if (hipDeviceGetPCIBusId(bus_id, sizeof(bus_id), dev) != hipSuccess) return -1;
+  std::string path = bus_id;
+  for (char& c : path) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  std::ifstream in("/sys/bus/pci/devices/" + path + "/mem_info_vram_used");
+  long long bytes = -1;
+  if (!(in >> bytes)) return -1;
+  return bytes;
+}
+
+std::string sample_usage(int dev, Usage* usage) {
+  hipError_t status = hipDeviceSynchronize();
+  if (status != hipSuccess)
+    return std::string("hipDeviceSynchronize: ") + hipGetErrorString(status);
+  std::vector<long long> used;
+  for (int sample = 0; sample < kUsedSamples; ++sample) {
+    if (sample > 0)
+      std::this_thread::sleep_for(std::chrono::milliseconds(kUsedSampleGapMs));
+    size_t free_bytes = 0;
+    size_t total_bytes = 0;
+    status = hipMemGetInfo(&free_bytes, &total_bytes);
+    if (status != hipSuccess)
+      return std::string("hipMemGetInfo: ") + hipGetErrorString(status);
+    usage->total = static_cast<long long>(total_bytes);
+    used.push_back(static_cast<long long>(total_bytes - free_bytes));
+  }
+  const auto middle = used.begin() + kUsedSamples / 2;
+  std::nth_element(used.begin(), middle, used.end());
+  usage->hip = *middle;
+  usage->vram = get_vram_used(dev);
+  return "";
+}
+
+// With nothing registered, both views of used memory agree once frees have landed.
+std::string sample_settled_usage(int dev, Usage* usage) {
+  std::string err = sample_usage(dev, usage);
+  for (int waited = 0; err.empty() && usage->vram >= 0 && waited < kSettleMaxMs;
+       waited += kSettleGapMs) {
+    if (std::llabs(usage->vram - usage->hip) <= kSettledGapBytes) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(kSettleGapMs));
+    err = sample_usage(dev, usage);
+  }
+  return err;
+}
+
+// Whether `bytes` more can be allocated right now; the probe is freed at once.
+bool try_hip_malloc(long long bytes) {
+  void* extra = nullptr;
+  if (hipMalloc(&extra, static_cast<size_t>(bytes)) != hipSuccess) {
+    (void)hipGetLastError();
+    return false;
+  }
+  (void)hipFree(extra);
+  return true;
+}
+
+// The buffer under test, freed explicitly so that the step can be sampled.
+class AccountingBuffer {
+ public:
+  explicit AccountingBuffer(AccountingAlloc alloc) : alloc_(alloc) {}
+  ~AccountingBuffer() { release(); }
+  AccountingBuffer(const AccountingBuffer&) = delete;
+  AccountingBuffer& operator=(const AccountingBuffer&) = delete;
+
+  // Returns "" on success; `unsupported` marks a reason worth a skip.
+  std::string allocate(size_t size, bool& unsupported) {
+    unsupported = false;
+    if (alloc_ == AccountingAlloc::Vmm) {
+      std::string err = vmm_alloc(vmm_, size);
+      if (!err.empty()) { unsupported = true; return "VMM unavailable: " + err; }
+      ptr_ = vmm_.get();
+    } else {
+      std::string err;
+      ptr_ = verbsx::alloc(mode(), size, &err);
+      if (ptr_ == nullptr) return err;
+    }
+    hipError_t status = hipMemset(ptr_, 0, size);
+    if (status != hipSuccess) return std::string("hipMemset: ") + hipGetErrorString(status);
+    return "";
+  }
+
+  void release() {
+    if (ptr_ == nullptr) return;
+    if (alloc_ == AccountingAlloc::Vmm) vmm_.reset();
+    else verbsx::free_(mode(), ptr_);
+    ptr_ = nullptr;
+  }
+
+  void* get() const { return ptr_; }
+
+ private:
+  verbsx::Alloc mode() const {
+    return alloc_ == AccountingAlloc::Device ? verbsx::Alloc::DeviceMalloc
+                                             : verbsx::Alloc::FineGrain;
+  }
+
+  AccountingAlloc alloc_;
+  VmmMapping vmm_;
+  void* ptr_ = nullptr;
+};
+
+// One registration, with the export, the MR and the DMA-BUF fd as separate steps.
+class AccountingRegistration {
+ public:
+  AccountingRegistration(AccountingAlloc alloc, verbsx::Reg reg, struct ibv_pd* pd,
+                         void* ptr, size_t size)
+      : alloc_(alloc), reg_(reg), pd_(pd), ptr_(ptr), size_(size) {}
+  ~AccountingRegistration() { deregister(); close_fd(); }
+  AccountingRegistration(const AccountingRegistration&) = delete;
+  AccountingRegistration& operator=(const AccountingRegistration&) = delete;
+
+  std::string export_fd() {
+    if (reg_ == verbsx::Reg::Std) return "";
+    if (alloc_ == AccountingAlloc::Vmm) {
+      hipError_t status = hipMemGetHandleForAddressRange(
+          &fd_, reinterpret_cast<hipDeviceptr_t>(ptr_), size_,
+          hipMemRangeHandleTypeDmaBufFd, 0);
+      if (status != hipSuccess || fd_ < 0) {
+        fd_ = -1;
+        return std::string("hipMemGetHandleForAddressRange: ") + hipGetErrorString(status);
+      }
+      return "";
+    }
+    const hsa_status_t status =
+        reg_ == verbsx::Reg::DmabufV1
+            ? hsa_amd_portable_export_dmabuf(ptr_, size_, &fd_, &offset_)
+            : hsa_amd_portable_export_dmabuf_v2(ptr_, size_, &fd_, &offset_,
+                                                HSA_AMD_DMABUF_MAPPING_TYPE_PCIE);
+    if (status != HSA_STATUS_SUCCESS) {
+      fd_ = -1;
+      return std::string(verbsx::reg_name(reg_)) + ": export failed (hsa_status=" +
+             std::to_string(static_cast<int>(status)) + ")";
+    }
+    return "";
+  }
+
+  std::string register_mr() {
+    const int access = static_cast<int>(verbsx::kRdmaAccessFlags);
+    if (reg_ == verbsx::Reg::Std) {
+      mr_ = ibv_reg_mr(pd_, ptr_, size_, access);
+      return mr_ ? "" : ibvw::errno_reason("ibv_reg_mr failed");
+    }
+    mr_ = ibv_reg_dmabuf_mr(pd_, offset_, size_, reinterpret_cast<uint64_t>(ptr_),
+                            fd_, access);
+    return mr_ ? "" : ibvw::errno_reason("ibv_reg_dmabuf_mr failed");
+  }
+
+  void deregister() {
+    if (mr_ != nullptr) ibvw::safe_dereg_mr(mr_);
+    mr_ = nullptr;
+  }
+
+  void close_fd() {
+    if (fd_ < 0) return;
+    if (alloc_ == AccountingAlloc::Vmm) ::close(fd_);
+    else hsa_amd_portable_close_dmabuf(fd_);
+    fd_ = -1;
+  }
+
+ private:
+  AccountingAlloc alloc_;
+  verbsx::Reg reg_;
+  struct ibv_pd* pd_;
+  void* ptr_;
+  size_t size_;
+  struct ibv_mr* mr_ = nullptr;
+  int fd_ = -1;
+  uint64_t offset_ = 0;
+};
+
+TestResult reg_free_mem_case(AccountingAlloc alloc, verbsx::Reg reg) {
+  const int dev = topology::get_rank_gpu();
+  HIP_CHECK(hipSetDevice(dev));
+
+  verbsx::RcConn conn;
+  bool no_device = false;
+  std::string err = conn.open("", no_device);
+  if (!err.empty()) return no_device ? skip(err) : fail(err);
+
+  Usage start;
+  err = sample_settled_usage(dev, &start);
+  if (!err.empty()) return fail(err);
+  const long long size = std::max(kGiB, start.total / 8 / kGiB * kGiB);
+
+  AccountingBuffer buffer(alloc);
+  bool unsupported = false;
+  err = buffer.allocate(static_cast<size_t>(size), unsupported);
+  if (!err.empty()) return unsupported ? skip(err) : fail(err);
+
+  Usage allocated, exported, registered, deregistered, closed, registered2, freed;
+  if (!(err = sample_settled_usage(dev, &allocated)).empty()) return fail(err);
+
+  std::string probe = "not tried";
+  {
+    AccountingRegistration first(alloc, reg, conn.pd(), buffer.get(),
+                                 static_cast<size_t>(size));
+    if (!(err = first.export_fd()).empty()) return skip("DMA-BUF export unsupported: " + err);
+    if (!(err = sample_usage(dev, &exported)).empty()) return fail(err);
+    if (!(err = first.register_mr()).empty()) {
+      if (reg == verbsx::Reg::Std)
+        return skip(std::string("ibv_reg_mr on ") + accounting_alloc_name(alloc) +
+                    " memory is unsupported (no peer-memory client?): " + err);
+      return fail(err);
+    }
+    if (!(err = sample_usage(dev, &registered)).empty()) return fail(err);
+
+    // The same probe before registering rules out a limit on one large allocation.
+    const long long charge = registered.hip - exported.hip;
+    if (charge > kChargeToleranceBytes && registered.vram >= 0) {
+      const long long reported_free = registered.total - registered.hip;
+      const long long physical_free = registered.total - registered.vram;
+      const long long probe_bytes = reported_free + charge / 2;
+      if (probe_bytes + kProbeMarginBytes <= physical_free) {
+        first.deregister();
+        const bool before = try_hip_malloc(probe_bytes);
+        if (!(err = first.register_mr()).empty()) return fail("re-registration: " + err);
+        const bool after = try_hip_malloc(probe_bytes);
+        probe = format_gib(probe_bytes) + " GiB hipMalloc " +
+                (before ? "succeeded" : "was refused") + " before registering and " +
+                (after ? "succeeded" : "was refused") + " while registered";
+      }
+    }
+
+    first.deregister();
+    if (!(err = sample_usage(dev, &deregistered)).empty()) return fail(err);
+    first.close_fd();
+    if (!(err = sample_usage(dev, &closed)).empty()) return fail(err);
+  }
+  {
+    AccountingRegistration second(alloc, reg, conn.pd(), buffer.get(),
+                                  static_cast<size_t>(size));
+    if (!(err = second.export_fd()).empty()) return fail("second export: " + err);
+    if (!(err = second.register_mr()).empty()) return fail("second registration: " + err);
+    if (!(err = sample_usage(dev, &registered2)).empty()) return fail(err);
+  }
+  buffer.release();
+  if (!(err = sample_usage(dev, &freed)).empty()) return fail(err);
+
+  const long long export_charge = exported.hip - allocated.hip;
+  const long long reg_charge = registered.hip - exported.hip;
+  const long long vram_moved =
+      registered.vram >= 0 && exported.vram >= 0 ? registered.vram - exported.vram : 0;
+  const long long after_dereg = deregistered.hip - allocated.hip;
+  const long long after_close = closed.hip - allocated.hip;
+  const long long reg2_charge = registered2.hip - closed.hip;
+  const long long after_free = freed.hip - start.hip;
+
+  PerfSink perf;
+  auto emit_gib = [&perf](const char* metric, long long bytes) {
+    emit_value(perf, metric, static_cast<double>(bytes) / kGiB, "GiB");
+  };
+  emit_gib("reg_free_mem.size", size);
+  emit_gib("reg_free_mem.export", export_charge);
+  emit_gib("reg_free_mem.register", reg_charge);
+  emit_gib("reg_free_mem.vram_at_register", vram_moved);
+  emit_gib("reg_free_mem.after_dereg", after_dereg);
+  emit_gib("reg_free_mem.after_close", after_close);
+  emit_gib("reg_free_mem.register2", reg2_charge);
+  emit_gib("reg_free_mem.after_free", after_free);
+
+  // after_free is reported, not judged: VMM memory outlives its release below
+  // ROCm 7.13 with no NIC involved (ROCM-20991, Vmm_Reclaim_Cycles_*).
+  const bool charged = export_charge > kChargeToleranceBytes ||
+                       reg_charge > kChargeToleranceBytes ||
+                       reg2_charge > kChargeToleranceBytes;
+  if (!charged) return pass_with_perf(std::move(perf));
+
+  TestResult result = fail(
+      std::string("registering ") + format_gib(size) + " GiB of " +
+      accounting_alloc_name(alloc) + " memory took " + format_gib(reg_charge) +
+      " GiB of free device memory (export " + format_gib(export_charge) +
+      ") while vram_used moved " +
+      (registered.vram >= 0 ? format_gib(vram_moved) : std::string("n/a")) +
+      "; still taken after dereg " + format_gib(after_dereg) +
+      ", after fd close " + format_gib(after_close) + "; a second registration took " +
+      format_gib(reg2_charge) + " more; physically fitting probe: " + probe +
+      "; " + format_gib(after_free) + " GiB not returned after free");
+  result.perf = std::move(perf);
+  return result;
+}
+
+}  // namespace
+
+// Ids read vat_reg_free_mem__<alloc>__<registration>; VMM exports through
+// hipMemGetHandleForAddressRange, as RCCL's cuMem path does.
+#define VAT_REG_FREE_MEM(SUF, A, R)                                               \
+  ACCEPT_TEST(vat_reg_free_mem__##SUF, "verbs/hip_mixed", Topology::Single,       \
+              Kind::Functional, 120) {                                            \
+    (void)ctx;                                                                    \
+    return reg_free_mem_case(AccountingAlloc::A, verbsx::Reg::R);                 \
+  }
+
+VAT_REG_FREE_MEM(device__regmr,             Device,    Std)
+VAT_REG_FREE_MEM(device__dmabuf_v1,         Device,    DmabufV1)
+VAT_REG_FREE_MEM(device__dmabuf_v2_pcie,    Device,    DmabufV2Pcie)
+VAT_REG_FREE_MEM(finegrain__dmabuf_v1,      FineGrain, DmabufV1)
+VAT_REG_FREE_MEM(finegrain__dmabuf_v2_pcie, FineGrain, DmabufV2Pcie)
+VAT_REG_FREE_MEM(vmm__dmabuf,               Vmm,       DmabufV1)
 
 }  // namespace acceptance
 
