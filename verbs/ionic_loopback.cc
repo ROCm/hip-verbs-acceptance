@@ -55,7 +55,6 @@ constexpr int kCqDepth = 1024;
 constexpr int kDataSendDepth = 512;
 constexpr int kCtsRecvDepth = 2 * kSlots;
 constexpr int kPollBatch = 16;
-constexpr auto kStall = std::chrono::seconds(2);
 
 constexpr uint8_t kPortNum = 1;
 constexpr uint8_t kHopLimit = 255;
@@ -64,6 +63,10 @@ constexpr uint8_t kAckTimeout = 20;   // 4.096 us * 2^20, about 4.3 s
 constexpr uint8_t kRetryCount = 7;
 constexpr uint8_t kRnrRetry = 7;      // 7 = retry indefinitely
 constexpr uint8_t kMaxRdAtomic = 1;
+
+// Longer than one ACK timeout, so a packet the NIC retransmits after
+// kAckTimeout is not reported as a stall.
+constexpr auto kStall = std::chrono::seconds(10);
 
 // IB-CAST CTS record. idx is the posted index + 1, so a zeroed slot never
 // matches.
@@ -319,7 +322,9 @@ std::string data_progress(Conn& c, bool& progress) {
 
 std::string describe_stall(const std::vector<Conn>& conns) {
   for (const Conn& c : conns) {
-    if (!c.is_send || c.done >= kIters) continue;
+    const bool waits_for_cts =
+        c.is_send && c.head < kIters && c.head - c.done < kWindow;
+    if (!waits_for_cts) continue;
 
     const uint32_t want = static_cast<uint32_t>(c.head + 1);
     const uint32_t have = cts_at(c, c.head)->idx;
@@ -333,7 +338,14 @@ std::string describe_stall(const std::vector<Conn>& conns) {
            " later CTS landed" +
            (have != want && later > 0 ? " (inline RDMA WRITE lost)" : "");
   }
-  return "no data writer is waiting on a CTS";
+
+  for (const Conn& c : conns) {
+    if (c.done >= kIters) continue;
+    return conn_name(c) + " waits for completions: " +
+           std::to_string(c.head) + " posted, " + std::to_string(c.done) +
+           " completed";
+  }
+  return "no unfinished connection";
 }
 
 std::string run_session(std::vector<Conn>& conns) {
@@ -363,8 +375,8 @@ std::string run_session(std::vector<Conn>& conns) {
 // ionic same-NIC loopback inline CTS (single-node, AICOMRCCL-4091). Two
 // contexts on one ionic device, both PDs on the low UDMA engine, run the
 // IB-CAST CTS FIFO protocol with 1 MiB WRITE_WITH_IMM data: 64 channels each
-// way, 30 sessions of fresh QPs. FAIL on a 2 s stall, naming the CTS slot that
-// never landed. SKIP without libionic; NA on non-ionic via policy.
+// way, 30 sessions of fresh QPs. FAIL on a 10 s stall, naming the CTS slot
+// that never landed. SKIP without libionic; NA on non-ionic via policy.
 ACCEPT_TEST(vat_ionic_loopback_inline_cts, "verbs/datapath", Topology::Single,
             Kind::Functional, 120) {
   (void)ctx;
