@@ -46,9 +46,24 @@ constexpr uint64_t kIters = 20;
 constexpr int kSessions = 30;
 constexpr size_t kDataBytes = 1 << 20;
 constexpr uint8_t kTrafficClass = 128;
+
+// A data writer and a CTS writer per channel, in each of the two directions.
+constexpr int kDirections = 2;
+constexpr int kConns = 2 * kDirections * kChannels;
+
 constexpr int kCqDepth = 1024;
 constexpr int kDataSendDepth = 512;
-constexpr auto kStall = std::chrono::milliseconds(2000);
+constexpr int kCtsRecvDepth = 2 * kSlots;
+constexpr int kPollBatch = 16;
+constexpr auto kStall = std::chrono::seconds(2);
+
+constexpr uint8_t kPortNum = 1;
+constexpr uint8_t kHopLimit = 255;
+constexpr uint8_t kMinRnrTimer = 12;  // 0.64 ms
+constexpr uint8_t kAckTimeout = 20;   // 4.096 us * 2^20, about 4.3 s
+constexpr uint8_t kRetryCount = 7;
+constexpr uint8_t kRnrRetry = 7;      // 7 = retry indefinitely
+constexpr uint8_t kMaxRdAtomic = 1;
 
 // IB-CAST CTS record. idx is the posted index + 1, so a zeroed slot never
 // matches.
@@ -126,8 +141,10 @@ struct ibv_context* open_context(const std::string& dev_name) {
   int n = 0;
   struct ibv_device** list = ibv_get_device_list(&n);
   struct ibv_context* ctx = nullptr;
+
   for (int i = 0; list != nullptr && i < n && ctx == nullptr; ++i)
     if (dev_name == ibv_get_device_name(list[i])) ctx = ibv_open_device(list[i]);
+
   ibvw::safe_free_device_list(list);
   return ctx;
 }
@@ -139,16 +156,19 @@ std::string create_qp(Conn& c) {
   a.recv_cq = c.cq;
   a.qp_type = IBV_QPT_RC;
   a.cap.max_send_wr = c.is_send ? kDataSendDepth : kSlots;
-  a.cap.max_recv_wr = c.is_send ? 0 : 2 * kSlots;
+  a.cap.max_recv_wr = c.is_send ? 0 : kCtsRecvDepth;
   a.cap.max_send_sge = 1;
   a.cap.max_recv_sge = 1;
   a.cap.max_inline_data = sizeof(Cts);
+
   c.qp = ibv_create_qp(c.self->pd, &a);
   if (c.qp == nullptr)
     return conn_name(c) + ": ibv_create_qp failed: " + std::strerror(errno);
+
   if (!c.is_send && a.cap.max_inline_data < sizeof(Cts))
     return conn_name(c) + ": granted max_inline_data=" +
-           std::to_string(a.cap.max_inline_data) + " < 32";
+           std::to_string(a.cap.max_inline_data) + " < " +
+           std::to_string(sizeof(Cts));
   return "";
 }
 
@@ -159,39 +179,42 @@ std::string connect_qp(struct ibv_qp* qp, uint32_t remote_qpn,
   std::memset(&a, 0, sizeof(a));
   a.qp_state = IBV_QPS_INIT;
   a.pkey_index = 0;
-  a.port_num = 1;
+  a.port_num = kPortNum;
   a.qp_access_flags = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE;
   if (ibv_modify_qp(qp, &a, IBV_QP_STATE | IBV_QP_PKEY_INDEX | IBV_QP_PORT |
                                 IBV_QP_ACCESS_FLAGS))
     return "INIT failed: " + std::string(std::strerror(errno));
+
   struct ibv_port_attr pa;
   std::memset(&pa, 0, sizeof(pa));
-  if (ibv_query_port(qp->context, 1, &pa))
+  if (ibv_query_port(qp->context, kPortNum, &pa))
     return "ibv_query_port failed: " + std::string(std::strerror(errno));
+
   std::memset(&a, 0, sizeof(a));
   a.qp_state = IBV_QPS_RTR;
   a.path_mtu = pa.active_mtu;
   a.dest_qp_num = remote_qpn;
   a.rq_psn = 0;
-  a.max_dest_rd_atomic = 1;
-  a.min_rnr_timer = 12;
+  a.max_dest_rd_atomic = kMaxRdAtomic;
+  a.min_rnr_timer = kMinRnrTimer;
   a.ah_attr.is_global = 1;
   a.ah_attr.grh.dgid = gid;
   a.ah_attr.grh.sgid_index = static_cast<uint8_t>(sgid);
-  a.ah_attr.grh.hop_limit = 255;
+  a.ah_attr.grh.hop_limit = kHopLimit;
   a.ah_attr.grh.traffic_class = kTrafficClass;
-  a.ah_attr.port_num = 1;
+  a.ah_attr.port_num = kPortNum;
   if (ibv_modify_qp(qp, &a, IBV_QP_STATE | IBV_QP_AV | IBV_QP_PATH_MTU |
                                 IBV_QP_DEST_QPN | IBV_QP_RQ_PSN |
                                 IBV_QP_MAX_DEST_RD_ATOMIC | IBV_QP_MIN_RNR_TIMER))
     return "RTR failed: " + std::string(std::strerror(errno));
+
   std::memset(&a, 0, sizeof(a));
   a.qp_state = IBV_QPS_RTS;
-  a.timeout = 20;
-  a.retry_cnt = 7;
-  a.rnr_retry = 7;
+  a.timeout = kAckTimeout;
+  a.retry_cnt = kRetryCount;
+  a.rnr_retry = kRnrRetry;
   a.sq_psn = 0;
-  a.max_rd_atomic = 1;
+  a.max_rd_atomic = kMaxRdAtomic;
   if (ibv_modify_qp(qp, &a, IBV_QP_STATE | IBV_QP_TIMEOUT | IBV_QP_RETRY_CNT |
                                 IBV_QP_RNR_RETRY | IBV_QP_SQ_PSN |
                                 IBV_QP_MAX_QP_RD_ATOMIC))
@@ -200,14 +223,16 @@ std::string connect_qp(struct ibv_qp* qp, uint32_t remote_qpn,
 }
 
 std::string poll_conn(Conn& c, bool& progress) {
-  struct ibv_wc wc[16];
-  const int n = ibv_poll_cq(c.cq, 16, wc);
+  struct ibv_wc wc[kPollBatch];
+  const int n = ibv_poll_cq(c.cq, kPollBatch, wc);
   if (n < 0) return conn_name(c) + ": ibv_poll_cq failed";
+
   for (int i = 0; i < n; ++i) {
     if (wc[i].status != IBV_WC_SUCCESS)
       return conn_name(c) + ": completion error " +
              ibv_wc_status_str(wc[i].status) + " (vendor_err " +
              std::to_string(wc[i].vendor_err) + ")";
+
     if ((c.is_send && wc[i].opcode == IBV_WC_RDMA_WRITE) ||
         (!c.is_send && wc[i].opcode == IBV_WC_RECV_RDMA_WITH_IMM)) {
       ++c.done;
@@ -252,6 +277,7 @@ std::string cts_progress(Conn& c, bool& progress) {
     wr.wr.rdma.remote_addr = reinterpret_cast<uint64_t>(
         c.peer->fifo.data() + slot_offset(c.ch, c.head));
     wr.wr.rdma.rkey = c.peer->fifo_mr->rkey;
+
     struct ibv_send_wr* bad = nullptr;
     if (ibv_post_send(c.qp, &wr, &bad))
       return conn_name(c) + ": inline CTS post failed: " + std::strerror(errno);
@@ -266,6 +292,7 @@ std::string data_progress(Conn& c, bool& progress) {
     volatile Cts* cts = cts_at(c, c.head);
     if (cts->idx != static_cast<uint32_t>(c.head + 1)) break;
     std::atomic_thread_fence(std::memory_order_acquire);
+
     struct ibv_sge sge;
     sge.addr = reinterpret_cast<uint64_t>(c.self->src.data());
     sge.length = static_cast<uint32_t>(cts->size);
@@ -280,6 +307,7 @@ std::string data_progress(Conn& c, bool& progress) {
     wr.send_flags = IBV_SEND_SIGNALED;
     wr.wr.rdma.remote_addr = cts->addr;
     wr.wr.rdma.rkey = cts->rkey;
+
     struct ibv_send_wr* bad = nullptr;
     if (ibv_post_send(c.qp, &wr, &bad))
       return conn_name(c) + ": data post failed: " + std::strerror(errno);
@@ -292,11 +320,13 @@ std::string data_progress(Conn& c, bool& progress) {
 std::string describe_stall(const std::vector<Conn>& conns) {
   for (const Conn& c : conns) {
     if (!c.is_send || c.done >= kIters) continue;
+
     const uint32_t want = static_cast<uint32_t>(c.head + 1);
     const uint32_t have = cts_at(c, c.head)->idx;
     int later = 0;
     for (uint64_t k = c.head + 1; k < c.head + kSlots; ++k)
       if (cts_at(c, k)->idx == static_cast<uint32_t>(k + 1)) ++later;
+
     return conn_name(c) + " waits for CTS idx " + std::to_string(want) +
            " in slot " + std::to_string(c.head % kSlots) + ", slot holds " +
            std::to_string(have) + ", " + std::to_string(later) +
@@ -318,11 +348,13 @@ std::string run_session(std::vector<Conn>& conns) {
       if (c.done < kIters) all_done = false;
     }
     if (all_done) return "";
+
     const auto now = std::chrono::steady_clock::now();
     if (progress)
       last_progress = now;
     else if (now - last_progress > kStall)
-      return "no progress for 2 s: " + describe_stall(conns);
+      return "no progress for " + std::to_string(kStall.count()) +
+             " s: " + describe_stall(conns);
   }
 }
 
@@ -348,23 +380,25 @@ ACCEPT_TEST(vat_ionic_loopback_inline_cts, "verbs/datapath", Topology::Single,
   if (sgid < 0)
     return skip("no routable RoCEv2 GID index for " + base.dev_name());
   union ibv_gid gid;
-  std::memcpy(gid.raw, base.local().gid, 16);
+  std::memcpy(gid.raw, base.local().gid, sizeof(gid.raw));
 
-  Side sides[2];
+  Side sides[kDirections];
   for (Side& s : sides) {
     s.ctx = open_context(base.dev_name());
     if (s.ctx == nullptr)
       return fail("ibv_open_device(" + base.dev_name() + ") failed: " +
                   std::strerror(errno));
+
     s.pd = ibv_alloc_pd(s.ctx);
     if (s.pd == nullptr) return fail("ibv_alloc_pd failed");
     const int rc = ionicdv::pd_set_udma_mask()(s.pd, ionicdv::kUdmaLow);
     if (rc != 0)
       return fail("ionic_dv_pd_set_udma_mask(LOW) rc=" + std::to_string(rc) +
                   ": " + std::strerror(std::abs(rc)));
+
     s.fifo.assign(static_cast<size_t>(kChannels) * kSlots * kSlotStride, 0);
     s.land.assign(kWindow * kDataBytes, 0);
-    s.src.assign(kDataBytes, 0x5a);
+    s.src.assign(kDataBytes, 0);
     const int remote = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE;
     s.fifo_mr = ibv_reg_mr(s.pd, s.fifo.data(), s.fifo.size(), remote);
     s.land_mr = ibv_reg_mr(s.pd, s.land.data(), s.land.size(), remote);
@@ -376,8 +410,8 @@ ACCEPT_TEST(vat_ionic_loopback_inline_cts, "verbs/datapath", Topology::Single,
 
   // conns[2i] is a data writer, conns[2i+1] the CTS writer wired to it.
   // Declared after `sides` so QPs and CQs are destroyed before their PDs.
-  std::vector<Conn> conns(4 * kChannels);
-  for (int dir = 0; dir < 2; ++dir) {
+  std::vector<Conn> conns(kConns);
+  for (int dir = 0; dir < kDirections; ++dir) {
     for (int ch = 0; ch < kChannels; ++ch) {
       Conn& snd = conns[2 * (dir * kChannels + ch)];
       Conn& rcv = conns[2 * (dir * kChannels + ch) + 1];
@@ -390,6 +424,7 @@ ACCEPT_TEST(vat_ionic_loopback_inline_cts, "verbs/datapath", Topology::Single,
       rcv.ch = ch;
     }
   }
+
   for (Conn& c : conns) {
     c.cq = ibv_create_cq(c.self->ctx, kCqDepth, nullptr, nullptr, 0);
     if (c.cq == nullptr) return fail("ibv_create_cq failed");
@@ -398,12 +433,14 @@ ACCEPT_TEST(vat_ionic_loopback_inline_cts, "verbs/datapath", Topology::Single,
   for (int session = 0; session < kSessions; ++session) {
     const std::string at = "session " + std::to_string(session) + ": ";
     for (Side& s : sides) std::memset(s.fifo.data(), 0, s.fifo.size());
+
     for (Conn& c : conns) {
       c.head = 0;
       c.done = 0;
       e = create_qp(c);
       if (!e.empty()) return fail(at + e);
     }
+
     for (size_t i = 0; i < conns.size(); i += 2) {
       Conn& snd = conns[i];
       Conn& rcv = conns[i + 1];
@@ -411,6 +448,7 @@ ACCEPT_TEST(vat_ionic_loopback_inline_cts, "verbs/datapath", Topology::Single,
       if (e.empty()) e = connect_qp(rcv.qp, snd.qp->qp_num, gid, sgid);
       if (!e.empty()) return fail(at + conn_name(snd) + " pair: " + e);
     }
+
     e = run_session(conns);
     for (Conn& c : conns) {
       ibvw::safe_destroy_qp(c.qp);
