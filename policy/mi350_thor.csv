@@ -34,6 +34,7 @@ vat_ionic_sq_sig_all,NA,,,,not an ionic NIC
 vat_ionic_inline_capacity,NA,,,,not an ionic NIC
 vat_ionic_udma_mask,NA,,,,not an ionic NIC
 vat_ionic_gda_enable,NA,,,,not an ionic NIC
+vat_ionic_loopback_inline_cts,NA,,,,not an ionic NIC
 
 # ===================== HIP =====================
 
