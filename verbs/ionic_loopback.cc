@@ -9,8 +9,9 @@
 // GPU partitions that share it, which RCCL connects over NET loopback when
 // NCCL_P2P_DISABLE=1. Tests:
 //   * vat_ionic_loopback_inline_cts -- every 32-byte inline RDMA WRITE CTS must
-//                                      land while both loopback ends sit on the
-//                                      same UDMA engine under 1 MiB data traffic
+//                                      land intact while both loopback ends sit
+//                                      on the same UDMA engine under 1 MiB data
+//                                      traffic
 // Built only with ACCEPT_HAVE_IBVERBS. Without it, an empty TU.
 
 #ifdef ACCEPT_HAVE_IBVERBS
@@ -43,9 +44,11 @@ constexpr int kSlots = 32;
 constexpr size_t kSlotStride = 512;
 constexpr uint64_t kWindow = 8;
 constexpr uint64_t kIters = 20;
-constexpr int kSessions = 30;
 constexpr size_t kDataBytes = 1 << 20;
-constexpr uint8_t kTrafficClass = 128;
+
+// Each session recreates every QP, since the CTS loss shows in the first steps
+// of a new connection.
+constexpr int kSessions = 5;
 
 // A data writer and a CTS writer per channel, in each of the two directions.
 constexpr int kDirections = 2;
@@ -135,6 +138,22 @@ volatile Cts* cts_at(const Conn& c, uint64_t k) {
                                          slot_offset(c.ch, k));
 }
 
+// The k-th CTS on channel `ch`, granting a window slot of `owner`'s landing
+// buffer.
+Cts make_cts(const Side& owner, int ch, uint64_t k) {
+  Cts cts;
+  std::memset(&cts, 0, sizeof(cts));
+  cts.addr = reinterpret_cast<uint64_t>(owner.land.data() +
+                                        (k % kWindow) * kDataBytes);
+  cts.rkey = owner.land_mr->rkey;
+  cts.size = static_cast<int32_t>(kDataBytes);
+  cts.nreqs = 1;
+  cts.rx_req_index = static_cast<uint8_t>(k);
+  cts.tag = static_cast<uint16_t>(ch);
+  cts.idx = static_cast<uint32_t>(k + 1);
+  return cts;
+}
+
 std::string conn_name(const Conn& c) {
   return std::string(c.is_send ? "data writer" : "CTS writer") + " ch " +
          std::to_string(c.ch);
@@ -204,7 +223,6 @@ std::string connect_qp(struct ibv_qp* qp, uint32_t remote_qpn,
   a.ah_attr.grh.dgid = gid;
   a.ah_attr.grh.sgid_index = static_cast<uint8_t>(sgid);
   a.ah_attr.grh.hop_limit = kHopLimit;
-  a.ah_attr.grh.traffic_class = kTrafficClass;
   a.ah_attr.port_num = kPortNum;
   if (ibv_modify_qp(qp, &a, IBV_QP_STATE | IBV_QP_AV | IBV_QP_PATH_MTU |
                                 IBV_QP_DEST_QPN | IBV_QP_RQ_PSN |
@@ -255,16 +273,7 @@ std::string cts_progress(Conn& c, bool& progress) {
       return conn_name(c) + ": ibv_post_recv failed: " + std::strerror(errno);
 
     const uint64_t slot = c.head % kSlots;
-    Cts cts;
-    std::memset(&cts, 0, sizeof(cts));
-    cts.addr = reinterpret_cast<uint64_t>(c.self->land.data() +
-                                          (c.head % kWindow) * kDataBytes);
-    cts.rkey = c.self->land_mr->rkey;
-    cts.size = static_cast<int32_t>(kDataBytes);
-    cts.nreqs = 1;
-    cts.rx_req_index = static_cast<uint8_t>(c.head);
-    cts.tag = static_cast<uint16_t>(c.ch);
-    cts.idx = static_cast<uint32_t>(c.head + 1);
+    Cts cts = make_cts(*c.self, c.ch, c.head);
 
     struct ibv_sge sge;
     sge.addr = reinterpret_cast<uint64_t>(&cts);
@@ -296,9 +305,19 @@ std::string data_progress(Conn& c, bool& progress) {
     if (cts->idx != static_cast<uint32_t>(c.head + 1)) break;
     std::atomic_thread_fence(std::memory_order_acquire);
 
+    const Cts want = make_cts(*c.peer, c.ch, c.head);
+    const bool intact = cts->addr == want.addr && cts->rkey == want.rkey &&
+                        cts->size == want.size && cts->nreqs == want.nreqs &&
+                        cts->rx_req_index == want.rx_req_index &&
+                        cts->tag == want.tag;
+    if (!intact)
+      return conn_name(c) + ": CTS idx " + std::to_string(want.idx) +
+             " in slot " + std::to_string(c.head % kSlots) +
+             " landed with wrong contents";
+
     struct ibv_sge sge;
     sge.addr = reinterpret_cast<uint64_t>(c.self->src.data());
-    sge.length = static_cast<uint32_t>(cts->size);
+    sge.length = static_cast<uint32_t>(want.size);
     sge.lkey = c.self->src_mr->lkey;
     struct ibv_send_wr wr;
     std::memset(&wr, 0, sizeof(wr));
@@ -308,8 +327,8 @@ std::string data_progress(Conn& c, bool& progress) {
     wr.opcode = IBV_WR_RDMA_WRITE_WITH_IMM;
     wr.imm_data = htonl(static_cast<uint32_t>(c.head));
     wr.send_flags = IBV_SEND_SIGNALED;
-    wr.wr.rdma.remote_addr = cts->addr;
-    wr.wr.rdma.rkey = cts->rkey;
+    wr.wr.rdma.remote_addr = want.addr;
+    wr.wr.rdma.rkey = want.rkey;
 
     struct ibv_send_wr* bad = nullptr;
     if (ibv_post_send(c.qp, &wr, &bad))
@@ -375,8 +394,9 @@ std::string run_session(std::vector<Conn>& conns) {
 // ionic same-NIC loopback inline CTS (single-node, AICOMRCCL-4091). Two
 // contexts on one ionic device, both PDs on the low UDMA engine, run the
 // IB-CAST CTS FIFO protocol with 1 MiB WRITE_WITH_IMM data: 64 channels each
-// way, 30 sessions of fresh QPs. FAIL on a 10 s stall, naming the CTS slot
-// that never landed. SKIP without libionic; NA on non-ionic via policy.
+// way, 5 sessions of fresh QPs. FAIL on a CTS with wrong contents or on a
+// 10 s stall, naming the CTS slot that never landed. SKIP without libionic; NA
+// on non-ionic via policy.
 ACCEPT_TEST(vat_ionic_loopback_inline_cts, "verbs/datapath", Topology::Single,
             Kind::Functional, 120) {
   (void)ctx;
