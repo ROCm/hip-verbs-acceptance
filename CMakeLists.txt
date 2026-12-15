@@ -111,6 +111,7 @@ if(ACCEPT_WITH_IBVERBS)
     verbs/data_path.cc
     verbs/connection.cc
     verbs/recovery.cc
+    verbs/ionic_loopback.cc
   )
 endif()
 

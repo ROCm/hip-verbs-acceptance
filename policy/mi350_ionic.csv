@@ -38,6 +38,7 @@ vat_ionic_inline_capacity,MUST_PASS,,,,
 # hard fail (the test's in-body skip -> MUST_PASS gate fail, which is intended).
 vat_ionic_udma_mask,MUST_PASS,sym:libionic,,,
 vat_ionic_gda_enable,MUST_PASS,sym:libionic,,,
+vat_ionic_loopback_inline_cts,MUST_PASS,sym:libionic,,,
 
 # ===================== HIP =====================
 
