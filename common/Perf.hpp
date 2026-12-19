@@ -339,6 +339,14 @@ inline void emit_latency_samples(PerfSink& sink, const std::string& metric,
   }
 }
 
+// Emit one measured value under `metric` in any mode. For functional tests whose
+// verdict rests on a measured quantity (e.g. GiB of free memory lost), so the
+// number reaches report.json on pass and fail alike.
+inline void emit_value(PerfSink& sink, const std::string& metric, double value,
+                       const char* unit) {
+  perf_detail::emit(sink, metric, 0, {value}, unit);
+}
+
 // Run `body` (a callable returning TestResult) with per-HIP_CHECK latency
 // capture active -- a no-op with perf off -- and fold the captured latencies
 // into the returned result. `body` owns exception handling so this header stays
