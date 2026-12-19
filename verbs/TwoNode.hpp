@@ -32,6 +32,7 @@
 #include <string>
 
 #include "common/Bootstrap.hpp"
+#include "common/Perf.hpp"
 #include "common/TestRegistry.hpp"
 #include "common/Topology.hpp"
 
@@ -146,10 +147,14 @@ inline std::string check_requested_device(const std::string& opened) {
 // QpInfo over the bootstrap. On success `conn` is at RTS wired to the peer.
 // Returns "" on success (both ranks connected); otherwise a reason, with
 // *out_skip set when the collective decision was SKIP (no device / no peer).
-// max_inline is passed to RcConn::open(); when non-zero, a rank whose provider
-// grants less than that skips (the caller's inline posts wouldn't fit).
+// max_inline and max_send_wr are passed to RcConn::open(). When max_inline is
+// non-zero and `require_inline` is set (the default), a rank whose provider
+// grants less than that skips (the caller's inline posts wouldn't fit). With
+// `require_inline` false the connect succeeds anyway and the caller checks
+// conn.max_inline() itself (collectively -- both ranks must take the same branch).
 inline std::string connect_peer(TestContext& ctx, RcConn& conn, bool* out_skip,
-                                uint32_t max_inline = 0) {
+                                uint32_t max_inline = 0, uint32_t max_send_wr = 16,
+                                bool require_inline = true) {
   *out_skip = false;
   Bootstrap* boot = ctx.boot;
 
@@ -157,7 +162,7 @@ inline std::string connect_peer(TestContext& ctx, RcConn& conn, bool* out_skip,
   Gate mine = G_OK;
   std::string reason;
   bool no_dev = false;
-  std::string e = conn.open("", no_dev, max_inline);
+  std::string e = conn.open("", no_dev, max_inline, max_send_wr);
   if (!e.empty()) {
     mine = no_dev ? G_SKIP : G_FAIL;
     reason = e;
@@ -168,7 +173,7 @@ inline std::string connect_peer(TestContext& ctx, RcConn& conn, bool* out_skip,
              !dr.empty()) {
     mine = G_FAIL;
     reason = dr;
-  } else if (conn.max_inline() < max_inline) {
+  } else if (require_inline && conn.max_inline() < max_inline) {
     mine = G_SKIP;
     reason = conn.dev_name() + " granted max_inline_data=" +
              std::to_string(conn.max_inline()) + " < " +
@@ -245,6 +250,15 @@ inline TestResult gate_return(Bootstrap* boot, const std::string& reason) {
   Gate g = gate(boot, reason.empty() ? G_OK : G_FAIL);
   if (g == G_OK) return pass();
   return fail(reason.empty() ? "peer failed" : reason);
+}
+
+// gate_return + fold this rank's perf into the result on a unanimous Pass only
+// (fail/skip keep their reason). perf is empty off --kind perf|all.
+inline TestResult gate_return_perf(Bootstrap* boot, const std::string& reason,
+                                   PerfSink perf) {
+  TestResult result = gate_return(boot, reason);
+  if (result.status == Status::Pass) result.perf = std::move(perf);
+  return result;
 }
 
 // UD counterpart to connect_peer: bring up a UD endpoint on both ranks, exchange

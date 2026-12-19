@@ -12,12 +12,16 @@
 // The key grammar is duplicated in scripts/perf_report.py; the cases below are
 // the contract both sides must honour.
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "common/Perf.hpp"
 #include "common/PerfSummary.hpp"
 #include "tests/unit_harness.hpp"
 
@@ -268,6 +272,47 @@ void test_csv() {
   std::remove(empty_path.c_str());
 }
 
+// PerfLoop::emit_rate: Mmsg/s keys carry the humanized payload size, every
+// measured pass becomes a sample, and nothing is emitted with perf off.
+void test_emit_rate() {
+  const bool was_on = perf_probe_mode();
+
+  set_perf_mode(false);
+  {
+    PerfLoop loop(MeasureOpts{0, 3});
+    for (auto pass : loop) { (void)pass; }
+    PerfSink sink;
+    loop.emit_rate(sink, "msg_rate.t", 1000, 8);
+    CHECK(sink.empty(), "emit_rate emits nothing with perf off");
+  }
+
+  set_perf_mode(true);
+  {
+    PerfLoop loop(MeasureOpts{1, 3});
+    for (auto pass : loop) {
+      (void)pass;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    PerfSink sink;
+    loop.emit_rate(sink, "msg_rate.t", 1000, 8);
+
+    auto find = [&](const std::string& key) -> std::string {
+      for (const auto& kv : sink)
+        if (kv.first == key) return kv.second;
+      return "<missing>";
+    };
+    CHECK_EQ_STR(find("msg_rate.t.unit.8B"), "Mmsg/s", "rate unit");
+    CHECK_EQ_STR(find("msg_rate.t.iters.8B"), "3", "warmup pass is not sampled");
+    // 1000 msgs in >= 2 ms is at most 0.5 Mmsg/s, and clearly above 0.
+    const double median = std::atof(find("msg_rate.t.median.8B").c_str());
+    CHECK(median > 0.0 && median <= 0.5, "median rate is msgs/elapsed/1e6");
+    CHECK(find("msg_rate.t.samples.8B.Mmsg/s")[0] == '[',
+          "raw samples carry the unit in their key");
+  }
+
+  set_perf_mode(was_on);
+}
+
 }  // namespace
 
 void run_perf_tests() {
@@ -277,6 +322,7 @@ void run_perf_tests() {
   test_rank_merge();
   test_render();
   test_csv();
+  test_emit_rate();
 }
 
 }  // namespace accept_test

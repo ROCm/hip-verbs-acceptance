@@ -11,6 +11,7 @@
 #include <arpa/inet.h>  // htonl
 #include <time.h>       // nanosleep
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -23,8 +24,8 @@ namespace verbsx {
 
 namespace {
 
-// CQ depth: this endpoint only ever has a handful of WRs in flight at once
-// (the tests post one signaled op and poll it), so a small fixed depth is ample.
+// Minimum CQ depth: most tests post one signaled op and poll it, so a small
+// depth is ample. open() grows it to the send queue depth when that is larger.
 constexpr int kCqDepth = 32;
 
 // Resolve the routable RoCEv2 GID index for `dev` from the shared capability
@@ -60,7 +61,7 @@ RcConn::~RcConn() {
 }
 
 std::string RcConn::open(const std::string& dev_name, bool& no_device,
-                         uint32_t max_inline) {
+                         uint32_t max_inline, uint32_t max_send_wr) {
   no_device = false;
   // Empty dev_name means "auto-select": open this rank's selected HCA
   // (ACCEPT_HCA, see Topology.hpp) -- the device the environment report and
@@ -144,7 +145,9 @@ std::string RcConn::open(const std::string& dev_name, bool& no_device,
   pd_ = ibv_alloc_pd(ctx_);
   if (pd_ == nullptr) return errno_str("ibv_alloc_pd failed");
 
-  cq_ = ibv_create_cq(ctx_, kCqDepth, nullptr, nullptr, 0);
+  // Every outstanding WR may be signaled, so the CQ must hold a full send queue.
+  cq_ = ibv_create_cq(ctx_, std::max<int>(kCqDepth, static_cast<int>(max_send_wr)),
+                      nullptr, nullptr, 0);
   if (cq_ == nullptr) return errno_str("ibv_create_cq failed");
 
   struct ibv_qp_init_attr qia;
@@ -153,7 +156,7 @@ std::string RcConn::open(const std::string& dev_name, bool& no_device,
   qia.recv_cq = cq_;
   qia.qp_type = IBV_QPT_RC;
   qia.sq_sig_all = 0;
-  qia.cap.max_send_wr = 16;
+  qia.cap.max_send_wr = max_send_wr;
   qia.cap.max_recv_wr = 16;
   qia.cap.max_send_sge = 1;
   qia.cap.max_recv_sge = 1;
@@ -400,6 +403,20 @@ std::string RcConn::post_recv(uint32_t lkey, void* local_addr, uint32_t len,
   struct ibv_recv_wr* bad = nullptr;
   if (ibv_post_recv(qp_, &wr, &bad) != 0)
     return errno_str("ibv_post_recv failed");
+  return "";
+}
+
+std::string RcConn::reap(struct ibv_wc* wc, int max, int* n) {
+  *n = 0;
+  const int got = ibv_poll_cq(cq_, max, wc);
+  if (got < 0) return "ibv_poll_cq failed";
+  *n = got;
+  for (int i = 0; i < got; ++i) {
+    if (wc[i].status != IBV_WC_SUCCESS) {
+      const char* s = ibv_wc_status_str(wc[i].status);
+      return std::string("completion error: ") + (s ? s : "unknown");
+    }
+  }
   return "";
 }
 

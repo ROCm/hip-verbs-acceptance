@@ -434,6 +434,18 @@ anything keeps its keys as-is, the other rank's are prefixed `rank<N>.`.
 `category,test,metric,size,size_bytes,median,min,max,avg,unit,iters` for
 tracking over time. A failed CSV write warns; it does not fail the run.
 
+One test reports a rate rather than a latency: `vat_write_msg_rate` (`verbs/datapath`,
+`verbs/msg_rate.cc`, 2 ranks) streams 8-byte `RDMA_WRITE`s over one RC QP from rank 1
+to rank 0 in two modes, `noinline` and `inline` (skipped with a note when the NIC does
+not grant `max_inline_data >= 8`), and emits `write_msg_rate.<mode>.<stat>.8B` in
+`Mmsg/s` (higher is better). At 8 B the NIC and wire are not the limit, so the rate is
+the CPU's cost of `ibv_post_send` plus CQ reaping: `1000 / rate` is the per-message
+cost in ns. A send queue in slow-to-write memory (an uncached CMB on ionic costs ~3 µs
+per post) shows up as a low rate, against well under 0.5 µs for a host-memory or
+write-combining queue.
+The metric is report-only; the test itself passes when every message lands. Compare
+runs with `scripts/perf_report.py --baseline` as below.
+
 #### Comparing runs
 
 `scripts/perf_report.py` renders a report in full — every metric with its band,

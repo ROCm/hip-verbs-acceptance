@@ -281,6 +281,24 @@ class PerfLoop {
     flush(sink, metric, bytes, "GB/s");
   }
 
+  // Mmsg/s over `msgs` messages per pass (nothing with perf off); `size` is the
+  // per-message payload, humanized into the key like emit_bandwidth's. As there,
+  // unmeasurable passes are dropped. 1000 / rate is the per-message cost in ns.
+  void emit_rate(PerfSink& sink, const std::string& metric, std::size_t msgs,
+                 std::size_t size = 0) {
+    std::vector<double> rates;
+
+    rates.reserve(samples_.size());
+    for (double elapsed : samples_) {
+      if (elapsed > 0.0) {
+        rates.push_back(static_cast<double>(msgs) / elapsed / 1e6);
+      }
+    }
+
+    samples_ = std::move(rates);
+    flush(sink, metric, size, "Mmsg/s");
+  }
+
   // us/op; emits nothing with perf off.
   void emit_latency(PerfSink& sink, const std::string& metric,
                     std::size_t size = 0) {
